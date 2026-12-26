@@ -3,11 +3,20 @@ on:
   push:
     branches: ['ci-build-kernel-drivers']
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner pool'
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-14
 permissions:
   contents: read
 jobs:
   build-kernel-and-drivers:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
