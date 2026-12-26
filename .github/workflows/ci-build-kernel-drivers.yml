@@ -1,0 +1,90 @@
+name: Build Nabu 8796 Kernel and Core Drivers (NABUDYN2)
+on:
+  push:
+    branches: ['ci-build-kernel-drivers']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-kernel-and-drivers:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and record host
+        run: |
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          mkdir -p log/ci
+          {
+            sw_vers
+            xcodebuild -version
+            xcrun clang --version
+            python3 --version
+          } > log/ci/host.txt
+          cat log/ci/host.txt
+      - name: Check Data lookup with installation-specific UUIDs
+        run: python3 tools/check_nabu_data_lookup.py --output log/ci/nabu-data-lookup
+      - name: Compile 8796 reference kernel
+        run: |
+          set -o pipefail
+          if ! bash tools/build_8796_reference.sh 2>&1 | tee log/ci/build-8796-full.log; then
+            if [ -f src/hakios-8796/xnu-deps/exporthdrs.log ]; then
+              echo "=== exporthdrs.log tail ==="
+              tail -n 60 src/hakios-8796/xnu-deps/exporthdrs.log
+            fi
+            tail -n 40 log/ci/build-8796-full.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+      - name: Verify NABUDYN2 and APFS_UUID_ANY storage ABI markers
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          k = Path('artifacts/8796-reference/mach.development.bcm2837.unstripped')
+          assert k.exists(), f'Missing {k}'
+          b = k.read_bytes()
+          assert b'NABU STORAGE ABI: NABUDYN2' in b, 'Missing NABU STORAGE ABI: NABUDYN2'
+          assert b'NABU STORAGE ABI: APFS_UUID_ANY' in b, 'Missing NABU STORAGE ABI: APFS_UUID_ANY'
+          print(f'STORAGE_ABI_OK bytes={len(b)}')
+          PY
+      - name: Compile NabuDataBlock objects
+        run: |
+          python3 tools/build_nabu_data_block.py --tree build/xnu8796-reference/tree --output artifacts/nabu-data-block
+      - name: Fetch NativeAES/ArmSmmu4K-nabu and compile core driver objects
+        run: |
+          python3 tools/fetch_sources.py --only NativeAES ArmSmmu4K-nabu --report log/ci/nabu-native-source.json
+          python3 tools/build_nabu_aes.py --data-build artifacts/nabu-data-block \
+            --output artifacts/nabu-wireless-objects \
+            --power --native-usb --wireless --ath10k --return-trace --gpu
+      - name: Compile NativeAdreno GPU objects
+        run: |
+          python3 tools/build_nabu_gpu.py --system-metal \
+            --compile-command artifacts/nabu-wireless-objects/compile-command.json \
+            --output artifacts/nabu-gpu
+      - name: Record artifact SHA-256 summary
+        if: always()
+        run: |
+          mkdir -p log/ci
+          find artifacts -type f \( -name '*.unstripped' -o -name '*.o' -o -name '*.macho' \) 2>/dev/null | sort | while IFS= read -r f; do
+            shasum -a 256 "$f"
+          done > log/ci/artifact-hashes.txt
+          cat log/ci/artifact-hashes.txt
+      - name: Upload nabu-kernel-and-drivers artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nabu-kernel-and-drivers
+          path: |
+            artifacts/8796-reference/
+            artifacts/nabu-data-block/
+            artifacts/nabu-wireless-objects/
+            artifacts/nabu-gpu/
+            log/ci/
+          retention-days: 14
+          if-no-files-found: warn
