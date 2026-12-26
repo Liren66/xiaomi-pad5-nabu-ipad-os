@@ -83,11 +83,29 @@ jobs:
             userland/common-mainline/nabu_apns16.m \
             -o "$OUT/libnabu.apns16.dylib"
 
+          if [ -f "$SDK/usr/lib/libMobileGestalt.tbd" ]; then
+            MG_LINK="-lMobileGestalt"
+          else
+            cat > "$OUT/libMobileGestalt.tbd" <<'EOF'
+          --- !tapi-tbd
+          tbd-version: 4
+          targets: [ arm64-ios ]
+          install-name: /usr/lib/libMobileGestalt.dylib
+          current-version: 1.0
+          compatibility-version: 1.0
+          exports:
+            - targets: [ arm64-ios ]
+              symbols: [ _MGCopyAnswer, _MGCopyAnswerWithError, _MGGetBoolAnswer ]
+          ...
+          EOF
+            MG_LINK="$OUT/libMobileGestalt.tbd"
+          fi
           $CC $COMMON_FLAGS -dynamiclib \
             -install_name /redwood/lib/libnabu.compat16.dylib \
-            -framework CoreFoundation \
+            -framework CoreFoundation "$MG_LINK" \
             userland/common-mainline/nabu_compat16.m \
             -o "$OUT/libnabu.compat16.dylib"
+          rm -f "$OUT/libMobileGestalt.tbd"
 
           $CC $COMMON_FLAGS \
             -framework Foundation \
