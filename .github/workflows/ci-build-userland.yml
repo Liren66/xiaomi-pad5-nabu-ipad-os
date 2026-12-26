@@ -1,0 +1,123 @@
+name: Build Nabu Userland Dylibs (Mainline + PR1)
+on:
+  push:
+    branches: ['ci-build-userland']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-userland:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select Xcode and inspect SDK
+        run: |
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          fi
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos clang --version
+      - name: Build PR1 and Common Mainline userland binaries
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          CC="xcrun --sdk iphoneos clang"
+          OUT="artifacts/nabu-userland-mainline"
+          mkdir -p "$OUT"
+
+          echo "=== Building PR1 UI/brightness dylibs (MRC) ==="
+          $CC -target arm64-apple-ios16.5 -isysroot "$SDK" -O2 -dynamiclib \
+            -install_name /redwood/lib/libnabu.classicfix.dylib \
+            -framework Foundation -framework UIKit -framework CoreGraphics \
+            userland/nabu/src/nabu_classicfix.m \
+            -o "$OUT/libnabu.classicfix.dylib"
+
+          $CC -target arm64-apple-ios16.5 -isysroot "$SDK" -O2 -dynamiclib \
+            -install_name /redwood/lib/libnabu.wakebright.dylib \
+            -framework Foundation -framework CoreFoundation \
+            userland/nabu/src/nabu_wakebright.m \
+            -o "$OUT/libnabu.wakebright.dylib"
+
+          echo "=== Building Common Mainline auth/service dylibs (ARC) ==="
+          COMMON_FLAGS="-target arm64-apple-ios16.5 -isysroot $SDK -O2 -fobjc-arc -Iuserland/common-mainline"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.anisette16.dylib \
+            -framework Foundation \
+            userland/common-mainline/nabu_akd16.m \
+            -o "$OUT/libnabu.anisette16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.keychain16.dylib \
+            -framework Foundation -framework Security -framework LocalAuthentication \
+            userland/common-mainline/nabu_keychain16.m \
+            -o "$OUT/libnabu.keychain16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.appleaccount16.dylib \
+            -framework Foundation \
+            userland/common-mainline/nabu_appleaccount16.m \
+            -o "$OUT/libnabu.appleaccount16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.store16.dylib \
+            -framework Foundation \
+            userland/common-mainline/nabu_store16.m \
+            -o "$OUT/libnabu.store16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.icloud16.dylib \
+            -framework Foundation \
+            userland/common-mainline/nabu_icloud16.m \
+            -o "$OUT/libnabu.icloud16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.apns16.dylib \
+            -framework Foundation -framework Security \
+            userland/common-mainline/nabu_apns16.m \
+            -o "$OUT/libnabu.apns16.dylib"
+
+          $CC $COMMON_FLAGS -dynamiclib \
+            -install_name /redwood/lib/libnabu.compat16.dylib \
+            -framework CoreFoundation \
+            userland/common-mainline/nabu_compat16.m \
+            -o "$OUT/libnabu.compat16.dylib"
+
+          $CC $COMMON_FLAGS \
+            -framework Foundation \
+            userland/common-mainline/nabu_anisetted_launch.m \
+            -o "$OUT/nabu_anisetted_launch"
+
+          cp userland/common-mainline/org.nabu.anisetted.plist "$OUT/"
+          cp configs/nabu-common-mainline.json "$OUT/"
+      - name: Ad-hoc sign (4 KiB pages) and verify Mach-O binaries
+        run: |
+          set -euo pipefail
+          OUT="artifacts/nabu-userland-mainline"
+          : > "$OUT/build-summary.txt"
+          for f in "$OUT"/*.dylib "$OUT/nabu_anisetted_launch"; do
+            ident="org.nabu.$(basename "$f" .dylib)"
+            codesign --force --sign - --timestamp=none --pagesize 4096 --identifier "$ident" "$f"
+            codesign --verify --strict "$f"
+            {
+              echo "=== $(basename "$f") ==="
+              file "$f"
+              codesign -dvv "$f" 2>&1
+              echo ""
+            } >> "$OUT/build-summary.txt"
+          done
+          (cd "$OUT" && shasum -a 256 *.dylib nabu_anisetted_launch org.nabu.anisetted.plist nabu-common-mainline.json > SHA256SUMS.txt)
+          cat "$OUT/SHA256SUMS.txt"
+      - name: Upload nabu-userland-mainline artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nabu-userland-mainline
+          path: artifacts/nabu-userland-mainline/
+          retention-days: 14
+          if-no-files-found: error
